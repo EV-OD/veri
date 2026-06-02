@@ -36,6 +36,8 @@ let debugRefreshTimer;
 let logBuffer = "";
 const debugPanels = new Set();
 const MAX_LOG_CHARS = 250000;
+const lintDiagnostics = vscode.languages.createDiagnosticCollection("veri-flow");
+let lintTimer = null;
 
 function activate(context) {
   output = vscode.window.createOutputChannel("veri-Flow");
@@ -87,6 +89,15 @@ function activate(context) {
     ),
   );
   context.subscriptions.push(registerSemanticTokens());
+
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (!doc.fileName.match(/\.(v|sv)$/i)) return;
+      if (lintTimer) clearTimeout(lintTimer);
+      lintTimer = setTimeout(() => runLint(doc), 400);
+    }),
+  );
+  context.subscriptions.push(lintDiagnostics);
 
   const watcher = vscode.workspace.createFileSystemWatcher(HDL_GLOB);
   watcher.onDidCreate(scheduleRefreshIndex);
@@ -548,6 +559,45 @@ async function verifySetup() {
     { enableScripts: true },
   );
   panel.webview.html = renderSetupResults(results);
+}
+
+async function runLint(doc) {
+  const filePath = doc.fileName;
+  const workDir = workspaceRoot() || path.dirname(filePath);
+  const compiler = vscode.workspace.getConfiguration("veriFlow").get("compiler") || "iverilog";
+  const config = await readConfig();
+  const graph = await resolveDependencyGraph(filePath);
+  const allFiles = graph.files.filter((f) => f !== filePath);
+  const includeArgs = (config.paths?.include_dirs || []).flatMap((dir) => [
+    "-I",
+    path.resolve(workDir, dir),
+  ]);
+  const args = ["-Wall", "-o", "/dev/null", ...includeArgs, ...allFiles, filePath];
+  let stderr = "";
+  const child = spawn(compiler, args, { cwd: workDir, shell: false });
+  child.stderr.on("data", (d) => { stderr += d; });
+  child.on("error", () => lintDiagnostics.delete(doc.uri));
+  child.on("close", (code) => {
+    const diagnostics = [];
+    if (stderr) {
+      const lines = stderr.split("\n");
+      for (const line of lines) {
+        const m = line.match(/^([^:]+):(\d+):\s*(error|warning|syntax error):\s*(.+)$/i);
+        if (!m) continue;
+        let errFile = m[1];
+        if (!path.isAbsolute(errFile)) errFile = path.resolve(workDir, errFile);
+        if (errFile !== filePath) continue;
+        const lineNum = parseInt(m[2], 10) - 1;
+        if (lineNum < 0) continue;
+        const severity = m[3].toLowerCase() === "warning"
+          ? vscode.DiagnosticSeverity.Warning
+          : vscode.DiagnosticSeverity.Error;
+        const range = new vscode.Range(lineNum, 0, lineNum, 65535);
+        diagnostics.push(new vscode.Diagnostic(range, m[4], severity));
+      }
+    }
+    lintDiagnostics.set(doc.uri, diagnostics);
+  });
 }
 
 function checkTool(cmd, label, versionArgs) {
