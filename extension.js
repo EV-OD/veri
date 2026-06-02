@@ -559,11 +559,10 @@ function yosysNetlistSvg(entryFile, files) {
           const netlistSvgCmd = `netlistsvg ${yosysQuote(tmpJson)} --skin ${yosysQuote(skinPath)} -o ${yosysQuote(svgPath)}`;
           debugLog(`[Schematic] netlistsvg: ${netlistSvgCmd}`);
 
-          spawn(
-            "netlistsvg",
-            [tmpJson, "--skin", skinPath, "-o", svgPath],
-            { cwd: workDir, shell: false },
-          )
+          spawn("netlistsvg", [tmpJson, "--skin", skinPath, "-o", svgPath], {
+            cwd: workDir,
+            shell: false,
+          })
             .on("error", (err) => {
               reject(new Error(`netlistsvg not found: ${err.message}`));
             })
@@ -593,25 +592,30 @@ function yosysNetlistSvg(entryFile, files) {
 }
 
 function restyleSchematicSvg(svg) {
-  if (svg.includes("__veri_bg__")) return svg;
   const PAD = 20;
   const m = svg.match(/<svg([^>]*)>/);
   if (!m) return svg;
   let attrs = m[1];
   const wm = attrs.match(/\swidth="([\d.]+)"/);
   const hm = attrs.match(/\sheight="([\d.]+)"/);
-  let w = wm ? parseFloat(wm[1]) : 0;
-  let h = hm ? parseFloat(hm[1]) : 0;
-  const defs = `<defs><pattern id="edaGrid" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1e293b" stroke-width="1"/></pattern></defs>`;
-  const bg = w > 0 && h > 0
-    ? `<rect x="${-PAD}" y="${-PAD}" width="${w + PAD * 2}" height="${h + PAD * 2}" fill="#0f172a"/>` +
-      `<rect x="${-PAD}" y="${-PAD}" width="${w + PAD * 2}" height="${h + PAD * 2}" fill="url(#edaGrid)" pointer-events="none"/>`
-    : `<rect x="${-PAD}" y="${-PAD}" width="100%" height="100%" fill="#0f172a"/>` +
-      `<rect x="${-PAD}" y="${-PAD}" width="100%" height="100%" fill="url(#edaGrid)" pointer-events="none"/>`;
-  let cleaned = svg.replace(/<circle([^>]*?)\sstyle="fill:#000"([^>]*?)\/?>/g, "<circle$1$2/>");
-  cleaned = cleaned.replace(/<text([^>]*?)\sstyle="fill:#000;?\s*stroke:none"([^>]*?)>/g, "<text$1$2>");
-  cleaned = cleaned.replace(/(<g\s[^>]*?\bs:type="inputExt"[^>]*?)/g, '$1 class="__veri_in__"');
-  cleaned = cleaned.replace(/(<g\s[^>]*?\bs:type="outputExt"[^>]*?)/g, '$1 class="__veri_out__"');
+  const w = wm ? parseFloat(wm[1]) : 0;
+  const h = hm ? parseFloat(hm[1]) : 0;
+  let cleaned = svg.replace(
+    /<circle([^>]*?)\sstyle="fill:#000"([^>]*?)\/?>/g,
+    "<circle$1$2/>",
+  );
+  cleaned = cleaned.replace(
+    /<text([^>]*?)\sstyle="fill:#000;?\s*stroke:none"([^>]*?)>/g,
+    "<text$1$2>",
+  );
+  cleaned = cleaned.replace(
+    /(<g\s[^>]*?\bs:type="inputExt"[^>]*?)/g,
+    '$1 class="__veri_in__"',
+  );
+  cleaned = cleaned.replace(
+    /(<g\s[^>]*?\bs:type="outputExt"[^>]*?)/g,
+    '$1 class="__veri_out__"',
+  );
   const result = cleaned.replace(/<svg([^>]*)>/, (_match, _attrs) => {
     if (!/xmlns:s=/.test(attrs)) {
       attrs += ' xmlns:s="https://github.com/nturley/netlistsvg"';
@@ -626,7 +630,7 @@ function restyleSchematicSvg(svg) {
         attrs += ` viewBox="${-PAD} ${-PAD} ${w + PAD * 2} ${h + PAD * 2}"`;
       }
     }
-    return `<svg${attrs}>${defs}<g class="__veri_bg__">${bg}</g>`;
+    return `<svg${attrs}>`;
   });
   return result;
 }
@@ -787,9 +791,6 @@ function htmlShell(title, body) {
     position: relative;
     height: 100%;
     overflow: hidden;
-    background-image:
-      linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
     background-size: 24px 24px;
   }
   aside {
@@ -822,8 +823,8 @@ function htmlShell(title, body) {
   .edge { stroke: #5d6c82; stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
   .edge.missing { stroke: var(--danger); stroke-dasharray: 5 4; }
   .edge-label { fill: var(--muted); font-size: 10px; }
-  .schematic-wrap { overflow: auto; display: flex; align-items: flex-start; justify-content: center; background: #ffffff;}
-  .schematic-wrap .canvas { background: transparent; background-image: none; overflow: visible; }
+  .schematic-wrap { overflow: auto; display: flex; align-items: flex-start; justify-content: center; background: #0f172a; background-image: linear-gradient(rgba(30,41,59,.5) 1px, transparent 1px), linear-gradient(90deg, rgba(30,41,59,.5) 1px, transparent 1px); background-size: 24px 24px; background-attachment: fixed; }
+  .schematic-wrap .canvas { overflow: visible; }
   .schematic-wrap .canvas svg { display: block; overflow: visible; }
   .init-status { padding: 40px 20px; color: var(--muted); text-align: center; font-size: 14px; }
   .error-state { padding: 40px 20px; color: var(--danger); text-align: center; font-size: 13px; line-height:1.7; }
