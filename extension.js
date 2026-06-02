@@ -72,6 +72,9 @@ function activate(context) {
     vscode.commands.registerCommand("veriFlow.openDebugLog", openDebugLog),
   );
   context.subscriptions.push(
+    vscode.commands.registerCommand("veriFlow.verifySetup", verifySetup),
+  );
+  context.subscriptions.push(
     vscode.languages.registerCodeLensProvider(
       { language: "verilog" },
       new RunCodeLensProvider(),
@@ -516,6 +519,139 @@ function scheduleDebugPanelRefresh() {
     return;
   }
   debugRefreshTimer = setTimeout(refreshDebugPanels, 250);
+}
+
+async function verifySetup() {
+  const tools = [
+    { id: "iverilog", label: "iverilog (compiler)", args: ["-V"] },
+    { id: "vvp", label: "vvp (simulator)", args: [] },
+    { id: "yosys", label: "yosys (synthesis)", args: ["--version"] },
+    { id: "netlistsvg", label: "netlistsvg (schematic)", args: [] },
+  ];
+  const results = [];
+  for (const tool of tools) {
+    results.push(await checkTool(tool.id, tool.label, tool.args));
+  }
+  results.push({
+    id: "wavetrace",
+    label: "wavetrace (waveform viewer)",
+    installed: !!vscode.extensions.getExtension("wavetrace.wavetrace"),
+    version: "",
+    path: vscode.extensions.getExtension("wavetrace.wavetrace")
+      ? "VS Code extension"
+      : "",
+  });
+  const panel = vscode.window.createWebviewPanel(
+    "veriFlowSetupCheck",
+    "veri-Flow Setup Verification",
+    vscode.ViewColumn.Beside,
+    { enableScripts: true },
+  );
+  panel.webview.html = renderSetupResults(results);
+}
+
+function checkTool(cmd, label, versionArgs) {
+  return new Promise((resolve) => {
+    let version = "";
+    let pathFound = "";
+    const child = spawn("which", [cmd], { shell: false })
+      .on("error", () => {
+        resolve({ label, installed: false, version: "", path: "" });
+      });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.on("close", (code) => {
+      if (code !== 0 || !stdout.trim()) {
+        resolve({ label, installed: false, version: "", path: "" });
+        return;
+      }
+      pathFound = stdout.trim().split("\n")[0];
+      if (!versionArgs || versionArgs.length === 0) {
+        resolve({ label, installed: true, version: "detected", path: pathFound });
+        return;
+      }
+      let vOut = "";
+      const vChild = spawn(cmd, versionArgs, { shell: false });
+      vChild.stdout.on("data", (d) => { vOut += d; });
+      vChild.stderr.on("data", (d) => { vOut += d; });
+      vChild.on("close", () => {
+        const v = vOut.trim().split("\n")[0].trim().replace(/^[vV]/, "");
+        resolve({ label, installed: true, version: v || "detected", path: pathFound });
+      });
+      setTimeout(() => { if (!vChild.killed) { vChild.kill(); resolve({ label, installed: true, version: "detected", path: pathFound }); } }, 2000);
+    });
+  });
+}
+
+function renderSetupResults(results) {
+  const rows = results
+    .map(
+      (r) => `
+    <tr>
+      <td>${escapeHtml(r.label)}</td>
+      <td class="${r.installed ? "ok" : "err"}">${r.installed ? "✓ Installed" : "✗ Not found"}</td>
+      <td>${r.installed ? escapeHtml(r.path) : "—"}</td>
+      <td><span class="chip ${r.installed ? "chip-ok" : "chip-err"}">${r.installed ? "OK" : "MISSING"}</span></td>
+    </tr>`,
+    )
+    .join("");
+  const allOk = results.every((r) => r.installed);
+  return htmlShell(
+    "Setup Verification",
+    `
+    <section class="topbar">
+      <div>
+        <h1>Setup Verification</h1>
+        <p>${allOk ? "All required tools are installed" : "Some tools are missing — install them to enable all features"}</p>
+      </div>
+      <div class="actions">
+        <span class="chip ${allOk ? "chip-ok" : "chip-err"}">${allOk ? "ALL OK" : "ISSUES FOUND"}</span>
+      </div>
+    </section>
+    <main class="split">
+      <div style="padding: 20px;">
+        <table class="setup-table">
+          <thead><tr><th>Tool</th><th>Status</th><th>Path</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <div style="margin-top: 24px; padding: 16px; background: var(--panel); border-radius: 8px;">
+          <h2>Installation Notes</h2>
+          <ul style="margin: 8px 0 0; padding-left: 18px; line-height: 1.8;">
+            <li><strong>iverilog / vvp</strong>: <code>sudo apt install iverilog</code> (Linux) or <a href="https://bleyer.org/icarus/">Icarus Verilog</a> (Windows/macOS)</li>
+            <li><strong>yosys</strong>: <code>sudo apt install yosys</code> (Linux) or <a href="https://github.com/YosysHQ/yosys">Yosys GitHub</a></li>
+            <li><strong>netlistsvg</strong>: <code>npm install -g netlistsvg</code></li>
+            <li><strong>wavetrace</strong>: Install <strong>WaveTrace</strong> from the VS Code marketplace — <code>ext: wavetrace.wavetrace</code> — for in-editor VCD waveform viewing.</li>
+          </ul>
+        </div>
+      </div>
+      <aside>
+        <h2>Feature Overview</h2>
+        <table class="ftable">
+          ${results.map((r) => {
+            const feature = ({ iverilog: "Simulation", vvp: "Simulation", yosys: "Schematic", netlistsvg: "SVG Render", wavetrace: "Waveform Viewer" })[r.id] || "—";
+            return `<tr><td class="${r.installed ? "ok" : "err"}">${r.installed ? "✓" : "✗"}</td><td>${escapeHtml(r.label.replace(/\(.*\)/, "").trim())}</td><td>${feature}</td></tr>`;
+          }).join("")}
+        </table>
+      </aside>
+    </main>
+    <style>
+      .setup-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      .setup-table th { text-align: left; padding: 8px 12px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
+      .setup-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+      .setup-table .ok { color: var(--good); font-weight: 600; }
+      .setup-table .err { color: var(--danger); font-weight: 600; }
+      .chip { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+      .chip-ok { background: rgba(139,209,124,.15); color: var(--good); border: 1px solid var(--good); }
+      .chip-err { background: rgba(255,122,138,.15); color: var(--danger); border: 1px solid var(--danger); }
+      ul a { color: var(--accent); }
+      .ftable { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+      .ftable td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+      .ftable td:first-child { width: 24px; text-align: center; }
+      .ftable .ok { color: var(--good); }
+      .ftable .err { color: var(--danger); }
+    </style>
+  `,
+  );
 }
 
 function yosysNetlistSvg(entryFile, files) {
@@ -1290,6 +1426,12 @@ class DependencyProvider {
         "veriFlow.viewSchematic",
         "circuit-board",
         "Open schematic for the active Verilog file",
+      ),
+      new ActionItem(
+        "Verify setup",
+        "veriFlow.verifySetup",
+        "check",
+        "Verify required tools (iverilog, yosys, netlistsvg)",
       ),
     ];
     const moduleFiles = [...files.entries()]

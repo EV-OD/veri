@@ -88,6 +88,11 @@
         "command": "veriFlow.refreshIndex",
         "title": "veri-Flow: Refresh Module Index",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "veriFlow.verifySetup",
+        "title": "veri-Flow: Verify Setup",
+        "icon": "$(verified)"
       }
     ],
     "menus": {
@@ -123,6 +128,11 @@
           "command": "veriFlow.viewSchematic",
           "when": "resourceExtname =~ /\\.(v|sv)$/",
           "group": "veriFlow@3"
+        },
+        {
+          "command": "veriFlow.verifySetup",
+          "when": "resourceExtname =~ /\\.(v|sv)$/",
+          "group": "veriFlow@4"
         }
       ],
       "view/title": [
@@ -141,11 +151,16 @@
           "when": "view == veriFlowDependencies",
           "group": "navigation@3"
         },
-        {
-          "command": "veriFlow.refreshIndex",
-          "when": "view == veriFlowDependencies",
-          "group": "navigation@4"
-        }
+      {
+        "command": "veriFlow.refreshIndex",
+        "when": "view == veriFlowDependencies",
+        "group": "navigation@4"
+      },
+      {
+        "command": "veriFlow.verifySetup",
+        "when": "view == veriFlowDependencies",
+        "group": "navigation@5"
+      }
       ]
     },
     "viewsContainers": {
