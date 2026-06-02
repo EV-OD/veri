@@ -1,0 +1,112 @@
+{
+  "scopeName": "source.verilog",
+  "name": "Verilog",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#compiler-directives"
+    },
+    {
+      "include": "#system-tasks"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#storage"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.verilog",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.verilog",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.verilog",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.verilog",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.based.verilog",
+          "match": "\\b\\d*'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ?]+\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.verilog",
+          "match": "\\b\\d+(?:_\\d+)*(?:\\.\\d+)?\\b"
+        }
+      ]
+    },
+    "compiler-directives": {
+      "patterns": [
+        {
+          "name": "keyword.control.directive.verilog",
+          "match": "`(?:define|include|timescale|ifdef|ifndef|elsif|else|endif|undef|default_nettype)\\b"
+        }
+      ]
+    },
+    "system-tasks": {
+      "patterns": [
+        {
+          "name": "support.function.system-task.verilog",
+          "match": "\\$[A-Za-z_][A-Za-z0-9_$]*\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.verilog",
+          "match": "\\b(?:always|always_comb|always_ff|always_latch|assign|begin|case|casex|casez|deassign|default|disable|else|end|endcase|endfunction|endmodule|endprimitive|endspecify|endtask|for|force|forever|fork|function|generate|genvar|if|initial|join|localparam|module|negedge|parameter|posedge|primitive|release|repeat|specify|task|wait|while)\\b"
+        }
+      ]
+    },
+    "storage": {
+      "patterns": [
+        {
+          "name": "storage.type.verilog",
+          "match": "\\b(?:input|output|inout|wire|reg|logic|integer|real|realtime|time|signed|unsigned|tri|supply0|supply1)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.verilog",
+          "match": "(?:<=|>=|==|!=|===|!==|&&|\\|\\||<<|>>|[-+*/%&|^~!=<>?:])"
+        }
+      ]
+    }
+  }
+}

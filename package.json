@@ -1,0 +1,211 @@
+{
+  "name": "veri-flow",
+  "displayName": "veri-Flow",
+  "description": "Modern Verilog simulation, dependency graphing, and schematic viewing inside VS Code.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://example.com/local/veri-flow.git"
+  },
+  "engines": {
+    "vscode": "^1.88.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Visualization",
+    "Other"
+  ],
+  "activationEvents": [
+    "onLanguage:verilog",
+    "workspaceContains:**/*.v",
+    "workspaceContains:hdlflow.json",
+    "onCommand:veriFlow.runSimulation",
+    "onCommand:veriFlow.stopSimulation",
+    "onCommand:veriFlow.showLog",
+    "onCommand:veriFlow.openDebugLog",
+    "onCommand:veriFlow.viewDependencyGraph",
+    "onCommand:veriFlow.viewSchematic"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "verilog",
+        "aliases": [
+          "Verilog",
+          "verilog"
+        ],
+        "extensions": [
+          ".v",
+          ".vh",
+          ".sv",
+          ".svh"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "verilog",
+        "scopeName": "source.verilog",
+        "path": "./syntaxes/verilog.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "veriFlow.runSimulation",
+        "title": "veri-Flow: Run Simulation",
+        "icon": "$(play)"
+      },
+      {
+        "command": "veriFlow.stopSimulation",
+        "title": "veri-Flow: Stop Simulation",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "veriFlow.viewDependencyGraph",
+        "title": "veri-Flow: View Dependency Graph",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "veriFlow.viewSchematic",
+        "title": "veri-Flow: View Schematic",
+        "icon": "$(circuit-board)"
+      },
+      {
+        "command": "veriFlow.showLog",
+        "title": "veri-Flow: Show Output Log",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "veriFlow.openDebugLog",
+        "title": "veri-Flow: Open Full Debug Log",
+        "icon": "$(output)"
+      },
+      {
+        "command": "veriFlow.refreshIndex",
+        "title": "veri-Flow: Refresh Module Index",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "veriFlow.runSimulation",
+          "when": "resourceExtname =~ /\\.(v|sv)$/",
+          "group": "navigation@1"
+        },
+        {
+          "command": "veriFlow.stopSimulation",
+          "when": "resourceExtname =~ /\\.(v|sv)$/",
+          "group": "navigation@2"
+        },
+        {
+          "command": "veriFlow.viewSchematic",
+          "when": "resourceExtname =~ /\\.(v|sv)$/",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "veriFlow.runSimulation",
+          "when": "resourceExtname =~ /\\.(v|sv)$/",
+          "group": "veriFlow@1"
+        },
+        {
+          "command": "veriFlow.viewDependencyGraph",
+          "when": "resourceExtname =~ /\\.(v|sv)$/",
+          "group": "veriFlow@2"
+        },
+        {
+          "command": "veriFlow.viewSchematic",
+          "when": "resourceExtname =~ /\\.(v|sv)$/",
+          "group": "veriFlow@3"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "veriFlow.runSimulation",
+          "when": "view == veriFlowDependencies",
+          "group": "navigation@1"
+        },
+        {
+          "command": "veriFlow.stopSimulation",
+          "when": "view == veriFlowDependencies",
+          "group": "navigation@2"
+        },
+        {
+          "command": "veriFlow.openDebugLog",
+          "when": "view == veriFlowDependencies",
+          "group": "navigation@3"
+        },
+        {
+          "command": "veriFlow.refreshIndex",
+          "when": "view == veriFlowDependencies",
+          "group": "navigation@4"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "veriFlow",
+          "title": "veri-Flow",
+          "icon": "media/veri-flow.svg"
+        }
+      ]
+    },
+    "views": {
+      "veriFlow": [
+        {
+          "id": "veriFlowDependencies",
+          "name": "Dependency Graph"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "veri-Flow",
+      "properties": {
+        "veriFlow.compiler": {
+          "type": "string",
+          "default": "iverilog",
+          "description": "Compiler command used for Verilog simulations."
+        },
+        "veriFlow.enableYosysSchematic": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use yosys JSON output for schematic rendering when available."
+        },
+        "veriFlow.autoOpenWaveform": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the generated VCD file after a successful simulation."
+        }
+      }
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": [
+          "hdlflow.json"
+        ],
+        "url": "./hdlflow.schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "check": "node --check extension.js"
+  },
+  "files": [
+    "extension.js",
+    "language-configuration.json",
+    "syntaxes/**",
+    "media/**",
+    "hdlflow.schema.json",
+    "README.md",
+    "LICENSE",
+    "package.json"
+  ],
+  "devDependencies": {}
+}
