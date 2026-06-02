@@ -1,15 +1,29 @@
-const vscode = require('vscode');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
-const { spawn } = require('child_process');
+const vscode = require("vscode");
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const { spawn } = require("child_process");
 
-const HDL_GLOB = '**/*.{v,vh,sv,svh}';
+const HDL_GLOB = "**/*.{v,vh,sv,svh}";
 const MODULE_RE = /\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)\b/g;
-const INSTANCE_RE = /^\s*([A-Za-z_][A-Za-z0-9_$]*)\b\s*(?:#\s*\([\s\S]*?\)\s*)?([A-Za-z_][A-Za-z0-9_$]*)\b\s*\(/gm;
+const INSTANCE_RE =
+  /^\s*([A-Za-z_][A-Za-z0-9_$]*)\b\s*(?:#\s*\([\s\S]*?\)\s*)?([A-Za-z_][A-Za-z0-9_$]*)\b\s*\(/gm;
 const RESERVED_INSTANCES = new Set([
-  'module', 'endmodule', 'if', 'for', 'while', 'case', 'assign', 'always', 'initial',
-  'begin', 'end', 'generate', 'function', 'task', 'primitive'
+  "module",
+  "endmodule",
+  "if",
+  "for",
+  "while",
+  "case",
+  "assign",
+  "always",
+  "initial",
+  "begin",
+  "end",
+  "generate",
+  "function",
+  "task",
+  "primitive",
 ]);
 
 let moduleIndex = new Map();
@@ -19,26 +33,56 @@ let dependencyProvider;
 let output;
 let refreshTimer;
 let debugRefreshTimer;
-let logBuffer = '';
+let logBuffer = "";
 const debugPanels = new Set();
 const MAX_LOG_CHARS = 250000;
 
 function activate(context) {
-  output = vscode.window.createOutputChannel('veri-Flow');
+  output = vscode.window.createOutputChannel("veri-Flow");
   dependencyProvider = new DependencyProvider();
-  statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 92);
-  statusBar.command = 'veriFlow.runSimulation';
+  statusBar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Left,
+    92,
+  );
+  statusBar.command = "veriFlow.runSimulation";
   context.subscriptions.push(output, statusBar);
 
-  context.subscriptions.push(vscode.commands.registerCommand('veriFlow.runSimulation', runSimulation));
-  context.subscriptions.push(vscode.commands.registerCommand('veriFlow.stopSimulation', stopSimulation));
-  context.subscriptions.push(vscode.commands.registerCommand('veriFlow.viewDependencyGraph', viewDependencyGraph));
-  context.subscriptions.push(vscode.commands.registerCommand('veriFlow.viewSchematic', viewSchematic));
-  context.subscriptions.push(vscode.commands.registerCommand('veriFlow.refreshIndex', refreshIndex));
-  context.subscriptions.push(vscode.commands.registerCommand('veriFlow.showLog', showOutputLog));
-  context.subscriptions.push(vscode.commands.registerCommand('veriFlow.openDebugLog', openDebugLog));
-  context.subscriptions.push(vscode.languages.registerCodeLensProvider({ language: 'verilog' }, new RunCodeLensProvider()));
-  context.subscriptions.push(vscode.window.registerTreeDataProvider('veriFlowDependencies', dependencyProvider));
+  context.subscriptions.push(
+    vscode.commands.registerCommand("veriFlow.runSimulation", runSimulation),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("veriFlow.stopSimulation", stopSimulation),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      "veriFlow.viewDependencyGraph",
+      viewDependencyGraph,
+    ),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("veriFlow.viewSchematic", viewSchematic),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("veriFlow.refreshIndex", refreshIndex),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("veriFlow.showLog", showOutputLog),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("veriFlow.openDebugLog", openDebugLog),
+  );
+  context.subscriptions.push(
+    vscode.languages.registerCodeLensProvider(
+      { language: "verilog" },
+      new RunCodeLensProvider(),
+    ),
+  );
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider(
+      "veriFlowDependencies",
+      dependencyProvider,
+    ),
+  );
   context.subscriptions.push(registerSemanticTokens());
 
   const watcher = vscode.workspace.createFileSystemWatcher(HDL_GLOB);
@@ -47,7 +91,11 @@ function activate(context) {
   watcher.onDidDelete(scheduleRefreshIndex);
   context.subscriptions.push(watcher);
 
-  vscode.window.onDidChangeActiveTextEditor(updateStatusBar, null, context.subscriptions);
+  vscode.window.onDidChangeActiveTextEditor(
+    updateStatusBar,
+    null,
+    context.subscriptions,
+  );
   refreshIndex();
   updateStatusBar();
 }
@@ -65,12 +113,12 @@ function logText(text) {
   scheduleDebugPanelRefresh();
 }
 
-function logLine(text = '') {
+function logLine(text = "") {
   logText(`${text}\n`);
 }
 
 function clearLog() {
-  logBuffer = '';
+  logBuffer = "";
   output.clear();
   refreshDebugPanels();
 }
@@ -93,22 +141,27 @@ function scheduleRefreshIndex() {
 }
 
 async function buildModuleIndex() {
-  const files = await vscode.workspace.findFiles(HDL_GLOB, '**/{node_modules,.git,build,out,dist,.next,coverage}/**');
+  const files = await vscode.workspace.findFiles(
+    HDL_GLOB,
+    "**/{node_modules,.git,build,out,dist,.next,coverage}/**",
+  );
   const next = new Map();
-  await Promise.all(files.map(async (uri) => {
-    try {
-      const text = await fs.promises.readFile(uri.fsPath, 'utf8');
-      const modules = parseModules(text);
-      modules.forEach((moduleName) => {
-        if (!next.has(moduleName)) {
-          next.set(moduleName, { file: uri.fsPath, modules: [] });
-        }
-        next.get(moduleName).modules.push(moduleName);
-      });
-    } catch (error) {
-      logLine(`Index skipped ${uri.fsPath}: ${error.message}`);
-    }
-  }));
+  await Promise.all(
+    files.map(async (uri) => {
+      try {
+        const text = await fs.promises.readFile(uri.fsPath, "utf8");
+        const modules = parseModules(text);
+        modules.forEach((moduleName) => {
+          if (!next.has(moduleName)) {
+            next.set(moduleName, { file: uri.fsPath, modules: [] });
+          }
+          next.get(moduleName).modules.push(moduleName);
+        });
+      } catch (error) {
+        logLine(`Index skipped ${uri.fsPath}: ${error.message}`);
+      }
+    }),
+  );
   return next;
 }
 
@@ -125,7 +178,7 @@ function parseInstantiations(text) {
   const stripped = stripCommentsAndStrings(text);
   for (const match of stripped.matchAll(INSTANCE_RE)) {
     const moduleName = match[1];
-    if (!RESERVED_INSTANCES.has(moduleName) && !moduleName.startsWith('$')) {
+    if (!RESERVED_INSTANCES.has(moduleName) && !moduleName.startsWith("$")) {
       names.add(moduleName);
     }
   }
@@ -134,8 +187,8 @@ function parseInstantiations(text) {
 
 function stripCommentsAndStrings(text) {
   return text
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\/\/.*$/gm, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ")
     .replace(/"([^"\\]|\\.)*"/g, '""');
 }
 
@@ -156,11 +209,11 @@ async function resolveDependencyGraph(entryFile) {
     }
     visitedFiles.add(realFile);
 
-    let text = '';
+    let text = "";
     try {
-      text = await fs.promises.readFile(realFile, 'utf8');
+      text = await fs.promises.readFile(realFile, "utf8");
     } catch (error) {
-      missing.add(`${parentModule || 'entry'} -> ${realFile}`);
+      missing.add(`${parentModule || "entry"} -> ${realFile}`);
       return;
     }
 
@@ -178,7 +231,9 @@ async function resolveDependencyGraph(entryFile) {
       }
 
       const parents = parentModule ? [parentModule] : modules;
-      parents.forEach((from) => edges.push({ from, to: moduleName, missing: false }));
+      parents.forEach((from) =>
+        edges.push({ from, to: moduleName, missing: false }),
+      );
       if (!visiting.has(moduleName)) {
         visiting.add(moduleName);
         await visitFile(owner.file, moduleName);
@@ -192,18 +247,29 @@ async function resolveDependencyGraph(entryFile) {
   if (!orderedFiles.includes(path.resolve(entryFile))) {
     orderedFiles.push(path.resolve(entryFile));
   }
-  return { nodes: [...nodes.values()], edges, missing: [...missing].sort(), files: orderedFiles };
+  return {
+    nodes: [...nodes.values()],
+    edges,
+    missing: [...missing].sort(),
+    files: orderedFiles,
+  };
 }
 
 async function runSimulation(uri) {
-  const editorFile = uri?.fsPath || vscode.window.activeTextEditor?.document.uri.fsPath;
+  const editorFile =
+    uri?.fsPath || vscode.window.activeTextEditor?.document.uri.fsPath;
   if (!editorFile) {
-    vscode.window.showWarningMessage('Open a Verilog testbench or source file first.');
+    vscode.window.showWarningMessage(
+      "Open a Verilog testbench or source file first.",
+    );
     return;
   }
   if (running) {
-    const choice = await vscode.window.showWarningMessage('A simulation is already running.', 'Stop it');
-    if (choice === 'Stop it') {
+    const choice = await vscode.window.showWarningMessage(
+      "A simulation is already running.",
+      "Stop it",
+    );
+    if (choice === "Stop it") {
       stopSimulation();
     }
     return;
@@ -211,43 +277,61 @@ async function runSimulation(uri) {
 
   const config = await readConfig();
   const graph = await resolveDependencyGraph(editorFile);
-  const outDir = path.resolve(workspaceRoot() || path.dirname(editorFile), config.paths?.output_dir || 'build');
+  const outDir = path.resolve(
+    workspaceRoot() || path.dirname(editorFile),
+    config.paths?.output_dir || "build",
+  );
   await fs.promises.mkdir(outDir, { recursive: true });
 
-  const basename = path.basename(editorFile).replace(/\.(sv|v)$/i, '');
+  const basename = path.basename(editorFile).replace(/\.(sv|v)$/i, "");
   const binary = path.join(outDir, `${basename}.vvp`);
-  const includeArgs = (config.paths?.include_dirs || []).flatMap((dir) => ['-I', path.resolve(workspaceRoot() || '.', dir)]);
-  const standard = config.standards?.verilog || 'v2005';
-  const compiler = vscode.workspace.getConfiguration('veriFlow').get('compiler') || config.compiler || 'iverilog';
+  const includeArgs = (config.paths?.include_dirs || []).flatMap((dir) => [
+    "-I",
+    path.resolve(workspaceRoot() || ".", dir),
+  ]);
+  const standard = config.standards?.verilog || "v2005";
+  const compiler =
+    vscode.workspace.getConfiguration("veriFlow").get("compiler") ||
+    config.compiler ||
+    "iverilog";
   const files = orderFilesForIverilog(graph.files, editorFile);
-  const args = [`-g${normalizeCompilerStandard(standard, compiler)}`, ...includeArgs, '-o', binary, ...files];
+  const args = [
+    `-g${normalizeCompilerStandard(standard, compiler)}`,
+    ...includeArgs,
+    "-o",
+    binary,
+    ...files,
+  ];
 
   clearLog();
   output.show(true);
   logLine(`veri-Flow simulation`);
   logLine(`Compiler: ${compiler}`);
   logLine(`Entry: ${editorFile}`);
-  logLine(`Files:\n${files.map((f) => `  ${f}`).join('\n')}`);
+  logLine(`Files:\n${files.map((f) => `  ${f}`).join("\n")}`);
   if (graph.missing.length) {
-    logLine(`Missing modules: ${graph.missing.join(', ')}`);
+    logLine(`Missing modules: ${graph.missing.join(", ")}`);
   }
 
-  setRunning({ label: 'Compiling', processes: [] });
+  setRunning({ label: "Compiling", processes: [] });
   try {
     await runProcess(compiler, args, outDir);
     const vcdBefore = await newestVcd(outDir);
-    setRunning({ label: 'Simulating', processes: [] });
-    await runProcess('vvp', [binary], outDir);
+    setRunning({ label: "Simulating", processes: [] });
+    await runProcess("vvp", [binary], outDir);
     const vcdAfter = await newestVcd(outDir);
-    vscode.window.showInformationMessage('veri-Flow simulation finished.');
-    if (vscode.workspace.getConfiguration('veriFlow').get('autoOpenWaveform')) {
+    vscode.window.showInformationMessage("veri-Flow simulation finished.");
+    if (vscode.workspace.getConfiguration("veriFlow").get("autoOpenWaveform")) {
       const vcd = newerVcd(vcdBefore, vcdAfter);
       if (vcd) {
-        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(vcd));
+        await vscode.commands.executeCommand(
+          "vscode.open",
+          vscode.Uri.file(vcd),
+        );
       }
     }
   } catch (error) {
-    if (error.message !== 'stopped') {
+    if (error.message !== "stopped") {
       vscode.window.showErrorMessage(`Simulation failed: ${error.message}`);
       logLine(`\nFailed: ${error.message}`);
     }
@@ -266,8 +350,8 @@ function orderFilesForIverilog(files, entryFile) {
 }
 
 function normalizeCompilerStandard(standard, compiler) {
-  const value = String(standard || '2005').trim();
-  if (!/iverilog$/i.test(String(compiler || ''))) {
+  const value = String(standard || "2005").trim();
+  if (!/iverilog$/i.test(String(compiler || ""))) {
     return value;
   }
   const match = value.match(/^v(\d{4}(?:-sv)?)$/i);
@@ -278,13 +362,13 @@ function runProcess(command, args, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, shell: false });
     running?.processes.push(child);
-    logLine(`\n$ ${command} ${args.map(shellQuote).join(' ')}`);
-    child.stdout.on('data', (data) => logText(data.toString()));
-    child.stderr.on('data', (data) => logText(data.toString()));
-    child.on('error', (error) => reject(error));
-    child.on('close', (code, signal) => {
+    logLine(`\n$ ${command} ${args.map(shellQuote).join(" ")}`);
+    child.stdout.on("data", (data) => logText(data.toString()));
+    child.stderr.on("data", (data) => logText(data.toString()));
+    child.on("error", (error) => reject(error));
+    child.on("close", (code, signal) => {
       if (!running) {
-        reject(new Error('stopped'));
+        reject(new Error("stopped"));
       } else if (signal) {
         reject(new Error(`terminated by ${signal}`));
       } else if (code === 0) {
@@ -298,64 +382,76 @@ function runProcess(command, args, cwd) {
 
 function stopSimulation() {
   if (!running) {
-    vscode.window.showInformationMessage('No veri-Flow simulation is running.');
+    vscode.window.showInformationMessage("No veri-Flow simulation is running.");
     return;
   }
   const processes = running.processes || [];
   running = null;
   processes.forEach((child) => {
     try {
-      child.kill('SIGTERM');
+      child.kill("SIGTERM");
       setTimeout(() => {
-        if (!child.killed) child.kill('SIGKILL');
+        if (!child.killed) child.kill("SIGKILL");
       }, 1000);
     } catch {
       // Process may already be gone.
     }
   });
-  logLine('\nSimulation stopped.');
-  vscode.window.showInformationMessage('veri-Flow simulation stopped.');
+  logLine("\nSimulation stopped.");
+  vscode.window.showInformationMessage("veri-Flow simulation stopped.");
   updateStatusBar();
 }
 
 async function viewDependencyGraph(uri) {
-  const entryFile = uri?.fsPath || vscode.window.activeTextEditor?.document.uri.fsPath;
+  const entryFile =
+    uri?.fsPath || vscode.window.activeTextEditor?.document.uri.fsPath;
   if (!entryFile) {
-    vscode.window.showWarningMessage('Open a Verilog file first.');
+    vscode.window.showWarningMessage("Open a Verilog file first.");
     return;
   }
   debugLog(`[DependencyGraph] Entry: ${entryFile}`);
   const graph = await resolveDependencyGraph(entryFile);
-  debugLog(`[DependencyGraph] Nodes: ${graph.nodes.length}, Edges: ${graph.edges.length}, Files: ${graph.files.length}`);
-  debugLog(`[DependencyGraph] Modules: ${graph.nodes.map((n) => n.name).join(', ')}`);
+  debugLog(
+    `[DependencyGraph] Nodes: ${graph.nodes.length}, Edges: ${graph.edges.length}, Files: ${graph.files.length}`,
+  );
+  debugLog(
+    `[DependencyGraph] Modules: ${graph.nodes.map((n) => n.name).join(", ")}`,
+  );
   if (graph.missing.length) {
-    debugLog(`[DependencyGraph] Missing modules: ${graph.missing.join(', ')}`);
+    debugLog(`[DependencyGraph] Missing modules: ${graph.missing.join(", ")}`);
   }
-  debugLog(`[DependencyGraph] Resolved files:\n${graph.files.map((f) => `  ${f}`).join('\n')}`);
+  debugLog(
+    `[DependencyGraph] Resolved files:\n${graph.files.map((f) => `  ${f}`).join("\n")}`,
+  );
   const panel = vscode.window.createWebviewPanel(
-    'veriFlowDependencyGraph',
+    "veriFlowDependencyGraph",
     `Dependencies: ${path.basename(entryFile)}`,
     vscode.ViewColumn.Beside,
-    { enableScripts: true }
+    { enableScripts: true },
   );
   panel.webview.html = renderDependencyGraph(graph, entryFile);
 }
 
 async function viewSchematic(uri) {
-  const entryFile = uri?.fsPath || vscode.window.activeTextEditor?.document.uri.fsPath;
+  const entryFile =
+    uri?.fsPath || vscode.window.activeTextEditor?.document.uri.fsPath;
   if (!entryFile) {
-    vscode.window.showWarningMessage('Open a Verilog file first.');
+    vscode.window.showWarningMessage("Open a Verilog file first.");
     return;
   }
   debugLog(`[Schematic] View requested for: ${entryFile}`);
   const graph = await resolveDependencyGraph(entryFile);
-  debugLog(`[Schematic] Dependency graph resolved: ${graph.nodes.length} nodes, ${graph.files.length} files`);
+  debugLog(
+    `[Schematic] Dependency graph resolved: ${graph.nodes.length} nodes, ${graph.files.length} files`,
+  );
 
-  let svgContent = '';
-  let svgPath = '';
-  let netlistPath = '';
-  let errorMsg = '';
-  const useNetlistSvg = vscode.workspace.getConfiguration('veriFlow').get('enableYosysSchematic');
+  let svgContent = "";
+  let svgPath = "";
+  let netlistPath = "";
+  let errorMsg = "";
+  const useNetlistSvg = vscode.workspace
+    .getConfiguration("veriFlow")
+    .get("enableYosysSchematic");
 
   if (useNetlistSvg) {
     try {
@@ -374,12 +470,16 @@ async function viewSchematic(uri) {
   }
 
   const panel = vscode.window.createWebviewPanel(
-    'veriFlowSchematic',
+    "veriFlowSchematic",
     `Schematic: ${path.basename(entryFile)}`,
     vscode.ViewColumn.Beside,
-    { enableScripts: true }
+    { enableScripts: true },
   );
-  panel.webview.html = renderSchematicSvg(entryFile, svgContent, { svgPath, netlistPath, error: errorMsg });
+  panel.webview.html = renderSchematicSvg(entryFile, svgContent, {
+    svgPath,
+    netlistPath,
+    error: errorMsg,
+  });
 }
 
 function showOutputLog() {
@@ -388,10 +488,10 @@ function showOutputLog() {
 
 function openDebugLog() {
   const panel = vscode.window.createWebviewPanel(
-    'veriFlowDebugLog',
-    'veri-Flow Debug Log',
+    "veriFlowDebugLog",
+    "veri-Flow Debug Log",
     vscode.ViewColumn.Beside,
-    { enableScripts: true }
+    { enableScripts: true },
   );
   debugPanels.add(panel);
   panel.onDidDispose(() => debugPanels.delete(panel));
@@ -422,25 +522,31 @@ function yosysNetlistSvg(entryFile, files) {
   return new Promise((resolve, reject) => {
     const workDir = workspaceRoot() || path.dirname(entryFile);
     const config = readConfigSync();
-    const outDir = path.resolve(workDir, config.paths?.output_dir || 'build');
-    const baseName = path.basename(entryFile).replace(/\.(sv|v)$/i, '');
+    const outDir = path.resolve(workDir, config.paths?.output_dir || "build");
+    const baseName = path.basename(entryFile).replace(/\.(sv|v)$/i, "");
     const netlistPath = path.join(outDir, `${baseName}.yosys.json`);
     const svgPath = path.join(outDir, `${baseName}.svg`);
     const tmpJson = path.join(os.tmpdir(), `veri-flow-${Date.now()}.json`);
+    const skinPath = path.join(__dirname, "media", "eda-dark.svg");
 
     const yosysScript = [
-      `read_verilog ${files.map((file) => yosysQuote(file)).join(' ')}`,
+      `read_verilog ${files.map((file) => yosysQuote(file)).join(" ")}`,
       `hierarchy -auto-top`,
       `proc`,
       `opt`,
-      `write_json ${yosysQuote(tmpJson)}`
+      `write_json ${yosysQuote(tmpJson)}`,
     ];
-    const yosysCmd = `yosys -q -p ${yosysQuote(yosysScript.join('; '))}`;
+    const yosysCmd = `yosys -q -p ${yosysQuote(yosysScript.join("; "))}`;
     debugLog(`[Schematic] Yosys: ${yosysCmd}`);
 
-    spawn('yosys', ['-q', '-p', yosysScript.join('; ')], { cwd: workDir, shell: false })
-      .on('error', (err) => { reject(new Error(`yosys not found: ${err.message}`)); })
-      .on('close', async (code) => {
+    spawn("yosys", ["-q", "-p", yosysScript.join("; ")], {
+      cwd: workDir,
+      shell: false,
+    })
+      .on("error", (err) => {
+        reject(new Error(`yosys not found: ${err.message}`));
+      })
+      .on("close", async (code) => {
         if (code !== 0) {
           reject(new Error(`yosys exited with code ${code}`));
           return;
@@ -450,20 +556,30 @@ function yosysNetlistSvg(entryFile, files) {
           await fs.promises.copyFile(tmpJson, netlistPath);
           debugLog(`[Schematic] JSON saved: ${netlistPath}`);
 
-          const netlistSvgCmd = `netlistsvg ${yosysQuote(tmpJson)} -o ${yosysQuote(svgPath)}`;
+          const netlistSvgCmd = `netlistsvg ${yosysQuote(tmpJson)} --skin ${yosysQuote(skinPath)} -o ${yosysQuote(svgPath)}`;
           debugLog(`[Schematic] netlistsvg: ${netlistSvgCmd}`);
 
-          spawn('netlistsvg', [tmpJson, '-o', svgPath], { cwd: workDir, shell: false })
-            .on('error', (err) => { reject(new Error(`netlistsvg not found: ${err.message}`)); })
-            .on('close', async (code2) => {
+          spawn(
+            "netlistsvg",
+            [tmpJson, "--skin", skinPath, "-o", svgPath],
+            { cwd: workDir, shell: false },
+          )
+            .on("error", (err) => {
+              reject(new Error(`netlistsvg not found: ${err.message}`));
+            })
+            .on("close", async (code2) => {
               fs.promises.unlink(tmpJson).catch(() => {});
               if (code2 !== 0) {
                 reject(new Error(`netlistsvg exited with code ${code2}`));
                 return;
               }
               try {
-                const svg = await fs.promises.readFile(svgPath, 'utf8');
-                debugLog(`[Schematic] SVG generated: ${svgPath} (${svg.length} bytes)`);
+                let svg = await fs.promises.readFile(svgPath, "utf8");
+                svg = restyleSchematicSvg(svg);
+                await fs.promises.writeFile(svgPath, svg, "utf8");
+                debugLog(
+                  `[Schematic] SVG generated: ${svgPath} (${svg.length} bytes)`,
+                );
                 resolve({ svg, svgPath, netlistPath });
               } catch (e) {
                 reject(new Error(`cannot read SVG: ${e.message}`));
@@ -476,13 +592,54 @@ function yosysNetlistSvg(entryFile, files) {
   });
 }
 
+function restyleSchematicSvg(svg) {
+  if (svg.includes("__veri_bg__")) return svg;
+  const PAD = 20;
+  const m = svg.match(/<svg([^>]*)>/);
+  if (!m) return svg;
+  let attrs = m[1];
+  const wm = attrs.match(/\swidth="([\d.]+)"/);
+  const hm = attrs.match(/\sheight="([\d.]+)"/);
+  let w = wm ? parseFloat(wm[1]) : 0;
+  let h = hm ? parseFloat(hm[1]) : 0;
+  const defs = `<defs><pattern id="edaGrid" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1e293b" stroke-width="1"/></pattern></defs>`;
+  const bg = w > 0 && h > 0
+    ? `<rect x="${-PAD}" y="${-PAD}" width="${w + PAD * 2}" height="${h + PAD * 2}" fill="#0f172a"/>` +
+      `<rect x="${-PAD}" y="${-PAD}" width="${w + PAD * 2}" height="${h + PAD * 2}" fill="url(#edaGrid)" pointer-events="none"/>`
+    : `<rect x="${-PAD}" y="${-PAD}" width="100%" height="100%" fill="#0f172a"/>` +
+      `<rect x="${-PAD}" y="${-PAD}" width="100%" height="100%" fill="url(#edaGrid)" pointer-events="none"/>`;
+  let cleaned = svg.replace(/<circle([^>]*?)\sstyle="fill:#000"([^>]*?)\/?>/g, "<circle$1$2/>");
+  cleaned = cleaned.replace(/<text([^>]*?)\sstyle="fill:#000;?\s*stroke:none"([^>]*?)>/g, "<text$1$2>");
+  cleaned = cleaned.replace(/(<g\s[^>]*?\bs:type="inputExt"[^>]*?)/g, '$1 class="__veri_in__"');
+  cleaned = cleaned.replace(/(<g\s[^>]*?\bs:type="outputExt"[^>]*?)/g, '$1 class="__veri_out__"');
+  const result = cleaned.replace(/<svg([^>]*)>/, (_match, _attrs) => {
+    if (!/xmlns:s=/.test(attrs)) {
+      attrs += ' xmlns:s="https://github.com/nturley/netlistsvg"';
+    }
+    if (!/\soverflow=/.test(attrs)) {
+      attrs += ' overflow="visible"';
+    }
+    if (w > 0 && h > 0) {
+      attrs = attrs.replace(/\swidth="[\d.]+"/, ` width="${w + PAD * 2}"`);
+      attrs = attrs.replace(/\sheight="[\d.]+"/, ` height="${h + PAD * 2}"`);
+      if (!/viewBox=/.test(attrs)) {
+        attrs += ` viewBox="${-PAD} ${-PAD} ${w + PAD * 2} ${h + PAD * 2}"`;
+      }
+    }
+    return `<svg${attrs}>${defs}<g class="__veri_bg__">${bg}</g>`;
+  });
+  return result;
+}
+
 function debugLog(message) {
   logLine(`[DEBUG] ${message}`);
 }
 
 function renderDependencyGraph(graph, entryFile) {
   const payload = JSON.stringify(graph);
-  return htmlShell('Dependency Graph', `
+  return htmlShell(
+    "Dependency Graph",
+    `
     <section class="topbar">
       <div>
         <h1>${escapeHtml(path.basename(entryFile))}</h1>
@@ -497,27 +654,34 @@ function renderDependencyGraph(graph, entryFile) {
       <div class="canvas" id="canvas"><div class="init-status">Loading graph...</div></div>
       <aside>
         <h2>Resolved Files</h2>
-        <ol>${graph.files.map((file) => `<li>${escapeHtml(relativePath(file))}</li>`).join('')}</ol>
+        <ol>${graph.files.map((file) => `<li>${escapeHtml(relativePath(file))}</li>`).join("")}</ol>
         <h2>Missing</h2>
-        <div class="chips">${graph.missing.length ? graph.missing.map((name) => `<span>${escapeHtml(name)}</span>`).join('') : '<em>None</em>'}</div>
+        <div class="chips">${graph.missing.length ? graph.missing.map((name) => `<span>${escapeHtml(name)}</span>`).join("") : "<em>None</em>"}</div>
       </aside>
     </main>
     <script id="payload" type="application/json">${payload}</script>
     <script>${webviewGraphScript()}</script>
-  `);
+  `,
+  );
 }
 
 function renderSchematicSvg(entryFile, svgContent, opts) {
   const hasSvg = svgContent && svgContent.length > 0;
-  const svgPath = opts.svgPath || '';
-  const netlistPath = opts.netlistPath || '';
-  const error = opts.error || '';
+  const svgPath = opts.svgPath || "";
+  const netlistPath = opts.netlistPath || "";
+  const error = opts.error || "";
 
   const pathInfo = [];
-  if (svgPath) pathInfo.push(`<span class="netlist-path" title="${escapeHtml(svgPath)}">svg saved</span>`);
-  if (netlistPath) pathInfo.push(`<span class="netlist-path" title="${escapeHtml(netlistPath)}">netlist saved</span>`);
+  if (svgPath)
+    pathInfo.push(
+      `<span class="netlist-path" title="${escapeHtml(svgPath)}">svg saved</span>`,
+    );
+  if (netlistPath)
+    pathInfo.push(
+      `<span class="netlist-path" title="${escapeHtml(netlistPath)}">netlist saved</span>`,
+    );
 
-  let body = '';
+  let body = "";
   if (error && !hasSvg) {
     body = `<div class="error-state">netlistsvg failed: ${escapeHtml(error)}<br>Make sure netlistsvg is installed: <code>npm install -g netlistsvg</code></div>`;
   } else if (hasSvg) {
@@ -526,11 +690,13 @@ function renderSchematicSvg(entryFile, svgContent, opts) {
     body = `<div class="canvas schematic" id="canvas"><div class="init-status">Loading schematic...</div></div>`;
   }
 
-  return htmlShell('Schematic Viewer', `
+  return htmlShell(
+    "Schematic Viewer",
+    `
     <section class="topbar">
       <div>
         <h1>${escapeHtml(path.basename(entryFile))}</h1>
-        <p>netlistsvg schematic ${pathInfo.length ? pathInfo.join(' ') : ''}</p>
+        <p>netlistsvg schematic ${pathInfo.length ? pathInfo.join(" ") : ""}</p>
       </div>
       <div class="actions">
         <button id="zoomIn" title="Zoom in">+</button>
@@ -540,7 +706,8 @@ function renderSchematicSvg(entryFile, svgContent, opts) {
     </section>
     <main class="schematic-wrap">${body}</main>
     <script>${webviewSvgScript()}</script>
-  `);
+  `,
+  );
 }
 
 function htmlShell(title, body) {
@@ -655,9 +822,9 @@ function htmlShell(title, body) {
   .edge { stroke: #5d6c82; stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
   .edge.missing { stroke: var(--danger); stroke-dasharray: 5 4; }
   .edge-label { fill: var(--muted); font-size: 10px; }
-  .schematic-wrap { overflow: auto; display: flex; align-items: flex-start; justify-content: center; }
+  .schematic-wrap { overflow: auto; display: flex; align-items: flex-start; justify-content: center; background: #ffffff;}
   .schematic-wrap .canvas { background: transparent; background-image: none; overflow: visible; }
-  .schematic-wrap .canvas svg { display: block; }
+  .schematic-wrap .canvas svg { display: block; overflow: visible; }
   .init-status { padding: 40px 20px; color: var(--muted); text-align: center; font-size: 14px; }
   .error-state { padding: 40px 20px; color: var(--danger); text-align: center; font-size: 13px; line-height:1.7; }
   .error-state code { background: var(--panel-2); padding: 2px 8px; border-radius: 4px; }
@@ -674,9 +841,13 @@ function htmlShell(title, body) {
 }
 
 function renderDebugLog() {
-  const status = running ? `Running: ${running.label}` : 'Idle';
-  const content = logBuffer || 'No log output yet. Run a simulation to capture compiler and simulator details.';
-  return htmlShell('Debug Log', `
+  const status = running ? `Running: ${running.label}` : "Idle";
+  const content =
+    logBuffer ||
+    "No log output yet. Run a simulation to capture compiler and simulator details.";
+  return htmlShell(
+    "Debug Log",
+    `
     <section class="topbar">
       <div>
         <h1>Debug Log</h1>
@@ -695,32 +866,33 @@ function renderDebugLog() {
         await navigator.clipboard.writeText(log.textContent);
       });
     </script>
-  `);
+  `,
+  );
 }
 
 function webviewSvgScript() {
   var c = [
     'var _svgCanvas = document.getElementById("canvas");',
-    'if (_svgCanvas) {',
+    "if (_svgCanvas) {",
     '  var svgEl = _svgCanvas.querySelector("svg");',
     '  if (svgEl) { svgEl.style.maxWidth = "100%"; svgEl.style.maxHeight = "100%"; svgEl.style.display = "block"; svgEl.style.margin = "auto"; }',
-    '}',
-    'var _scale = 1, _offset = {x:0,y:0}, _drag = null;',
-    'function _update() {',
+    "}",
+    "var _scale = 1, _offset = {x:0,y:0}, _drag = null;",
+    "function _update() {",
     '  if (_svgCanvas) _svgCanvas.style.transform = "scale("+_scale+") translate("+_offset.x+"px,"+_offset.y+"px)";',
     '  _svgCanvas.style.transformOrigin = "0 0";',
-    '}',
+    "}",
     'document.getElementById("zoomIn")?.addEventListener("click",function(){_scale=Math.min(3,_scale+.15);_update();});',
     'document.getElementById("zoomOut")?.addEventListener("click",function(){_scale=Math.max(.3,_scale-.15);_update();});',
     'document.getElementById("fit")?.addEventListener("click",function(){_scale=1;_offset={x:0,y:0};_update();});',
-    'if (_svgCanvas) {',
+    "if (_svgCanvas) {",
     '  _svgCanvas.addEventListener("pointerdown",function(e){_drag={x:e.clientX,y:e.clientY,ox:_offset.x,oy:_offset.y};_svgCanvas.setPointerCapture(e.pointerId);});',
     '  _svgCanvas.addEventListener("pointermove",function(e){if(!_drag)return;_offset.x=_drag.ox+e.clientX-_drag.x;_offset.y=_drag.oy+e.clientY-_drag.y;_update();});',
     '  _svgCanvas.addEventListener("pointerup",function(){_drag=null;});',
     '  _svgCanvas.addEventListener("wheel",function(e){e.preventDefault();_scale=Math.max(.3,Math.min(3,_scale+(e.deltaY<0?.08:-.08)));_update();},{passive:false});',
-    '}'
+    "}",
   ];
-  return c.join('\n');
+  return c.join("\n");
 }
 
 function webviewGraphScript(isSchematic = false) {
@@ -915,9 +1087,9 @@ async function readConfig() {
   if (!root) {
     return {};
   }
-  const file = path.join(root, 'hdlflow.json');
+  const file = path.join(root, "hdlflow.json");
   try {
-    return JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    return JSON.parse(await fs.promises.readFile(file, "utf8"));
   } catch {
     return {};
   }
@@ -928,9 +1100,9 @@ function readConfigSync() {
   if (!root) {
     return {};
   }
-  const file = path.join(root, 'hdlflow.json');
+  const file = path.join(root, "hdlflow.json");
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch {
     return {};
   }
@@ -949,23 +1121,34 @@ function setRunning(next) {
 
 function updateStatusBar() {
   const editor = vscode.window.activeTextEditor;
-  const isVerilog = editor && ['verilog'].includes(editor.document.languageId);
+  const isVerilog = editor && ["verilog"].includes(editor.document.languageId);
   if (!isVerilog && !running) {
     statusBar.hide();
     return;
   }
-  statusBar.text = running ? `$(debug-stop) Stop veri-Flow: ${running.label}` : '$(play) Run veri-Flow';
-  statusBar.tooltip = running ? 'Stop the active Verilog simulation' : 'Run the active Verilog simulation';
-  statusBar.command = running ? 'veriFlow.stopSimulation' : 'veriFlow.runSimulation';
+  statusBar.text = running
+    ? `$(debug-stop) Stop veri-Flow: ${running.label}`
+    : "$(play) Run veri-Flow";
+  statusBar.tooltip = running
+    ? "Stop the active Verilog simulation"
+    : "Run the active Verilog simulation";
+  statusBar.command = running
+    ? "veriFlow.stopSimulation"
+    : "veriFlow.runSimulation";
   statusBar.show();
 }
 
 async function newestVcd(dir) {
   try {
     const entries = await fs.promises.readdir(dir);
-    const stats = await Promise.all(entries
-      .filter((name) => name.endsWith('.vcd'))
-      .map(async (name) => ({ file: path.join(dir, name), stat: await fs.promises.stat(path.join(dir, name)) })));
+    const stats = await Promise.all(
+      entries
+        .filter((name) => name.endsWith(".vcd"))
+        .map(async (name) => ({
+          file: path.join(dir, name),
+          stat: await fs.promises.stat(path.join(dir, name)),
+        })),
+    );
     stats.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
     return stats[0]?.file;
   } catch {
@@ -982,7 +1165,7 @@ function shellQuote(value) {
 }
 
 function yosysQuote(value) {
-  return `"${value.replace(/\\/g, '/').replace(/"/g, '\\"')}"`;
+  return `"${value.replace(/\\/g, "/").replace(/"/g, '\\"')}"`;
 }
 
 function relativePath(file) {
@@ -991,13 +1174,17 @@ function relativePath(file) {
 }
 
 function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (char) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  })[char]);
+  return String(value).replace(
+    /[&<>"']/g,
+    (char) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[char],
+  );
 }
 
 class RunCodeLensProvider {
@@ -1007,19 +1194,25 @@ class RunCodeLensProvider {
     for (const match of text.matchAll(MODULE_RE)) {
       const pos = document.positionAt(match.index);
       const moduleName = match[1];
-      const isTestbench = /(_tb|\.tb)$/i.test(moduleName) || /(_tb|\.tb)\.(v|sv)$/i.test(document.fileName);
+      const isTestbench =
+        /(_tb|\.tb)$/i.test(moduleName) ||
+        /(_tb|\.tb)\.(v|sv)$/i.test(document.fileName);
       if (isTestbench) {
-        lenses.push(new vscode.CodeLens(new vscode.Range(pos, pos), {
-          title: '$(play) Run Simulation',
-          command: 'veriFlow.runSimulation',
-          arguments: [document.uri]
-        }));
+        lenses.push(
+          new vscode.CodeLens(new vscode.Range(pos, pos), {
+            title: "$(play) Run Simulation",
+            command: "veriFlow.runSimulation",
+            arguments: [document.uri],
+          }),
+        );
       }
-      lenses.push(new vscode.CodeLens(new vscode.Range(pos, pos), {
-        title: '$(type-hierarchy) Dependency Graph',
-        command: 'veriFlow.viewDependencyGraph',
-        arguments: [document.uri]
-      }));
+      lenses.push(
+        new vscode.CodeLens(new vscode.Range(pos, pos), {
+          title: "$(type-hierarchy) Dependency Graph",
+          command: "veriFlow.viewDependencyGraph",
+          arguments: [document.uri],
+        }),
+      );
     }
     return lenses;
   }
@@ -1040,7 +1233,14 @@ class DependencyProvider {
     if (item) {
       const refs = [...moduleIndex.entries()]
         .filter(([, entry]) => entry.file === item.file)
-        .map(([name]) => new ModuleItem(name, item.file, vscode.TreeItemCollapsibleState.None));
+        .map(
+          ([name]) =>
+            new ModuleItem(
+              name,
+              item.file,
+              vscode.TreeItemCollapsibleState.None,
+            ),
+        );
       return Promise.resolve(refs);
     }
     const files = new Map();
@@ -1052,12 +1252,44 @@ class DependencyProvider {
     }
     const actions = [
       new StatusItem(),
-      new ActionItem('Run active file', 'veriFlow.runSimulation', 'play', running ? 'Simulation already running' : 'Compile and simulate the active Verilog file'),
-      new ActionItem('Stop execution', 'veriFlow.stopSimulation', 'debug-stop', running ? 'Stop the active simulation' : 'No active simulation'),
-      new ActionItem('Full debug log', 'veriFlow.openDebugLog', 'output', 'Open captured compiler and simulator output'),
-      new ActionItem('Output channel', 'veriFlow.showLog', 'terminal', 'Show the veri-Flow output channel'),
-      new ActionItem('Dependency graph', 'veriFlow.viewDependencyGraph', 'type-hierarchy', 'Open graph for the active Verilog file'),
-      new ActionItem('Schematic viewer', 'veriFlow.viewSchematic', 'circuit-board', 'Open schematic for the active Verilog file')
+      new ActionItem(
+        "Run active file",
+        "veriFlow.runSimulation",
+        "play",
+        running
+          ? "Simulation already running"
+          : "Compile and simulate the active Verilog file",
+      ),
+      new ActionItem(
+        "Stop execution",
+        "veriFlow.stopSimulation",
+        "debug-stop",
+        running ? "Stop the active simulation" : "No active simulation",
+      ),
+      new ActionItem(
+        "Full debug log",
+        "veriFlow.openDebugLog",
+        "output",
+        "Open captured compiler and simulator output",
+      ),
+      new ActionItem(
+        "Output channel",
+        "veriFlow.showLog",
+        "terminal",
+        "Show the veri-Flow output channel",
+      ),
+      new ActionItem(
+        "Dependency graph",
+        "veriFlow.viewDependencyGraph",
+        "type-hierarchy",
+        "Open graph for the active Verilog file",
+      ),
+      new ActionItem(
+        "Schematic viewer",
+        "veriFlow.viewSchematic",
+        "circuit-board",
+        "Open schematic for the active Verilog file",
+      ),
     ];
     const moduleFiles = [...files.entries()]
       .sort(([a], [b]) => relativePath(a).localeCompare(relativePath(b)))
@@ -1068,12 +1300,17 @@ class DependencyProvider {
 
 class StatusItem extends vscode.TreeItem {
   constructor() {
-    super(running ? `Running: ${running.label}` : 'Idle', vscode.TreeItemCollapsibleState.None);
-    this.description = running ? 'simulation active' : `${moduleIndex.size} modules indexed`;
-    this.iconPath = new vscode.ThemeIcon(running ? 'pulse' : 'pass');
+    super(
+      running ? `Running: ${running.label}` : "Idle",
+      vscode.TreeItemCollapsibleState.None,
+    );
+    this.description = running
+      ? "simulation active"
+      : `${moduleIndex.size} modules indexed`;
+    this.iconPath = new vscode.ThemeIcon(running ? "pulse" : "pass");
     this.command = {
-      command: 'veriFlow.openDebugLog',
-      title: 'Open Debug Log'
+      command: "veriFlow.openDebugLog",
+      title: "Open Debug Log",
     };
   }
 }
@@ -1083,10 +1320,10 @@ class ActionItem extends vscode.TreeItem {
     super(label, vscode.TreeItemCollapsibleState.None);
     this.tooltip = tooltip;
     this.iconPath = new vscode.ThemeIcon(icon);
-    this.contextValue = 'veriFlowAction';
+    this.contextValue = "veriFlowAction";
     this.command = {
       command,
-      title: label
+      title: label,
     };
   }
 }
@@ -1095,14 +1332,14 @@ class FileItem extends vscode.TreeItem {
   constructor(file, modules) {
     super(relativePath(file), vscode.TreeItemCollapsibleState.Collapsed);
     this.file = file;
-    this.description = `${modules.length} module${modules.length === 1 ? '' : 's'}`;
+    this.description = `${modules.length} module${modules.length === 1 ? "" : "s"}`;
     this.tooltip = file;
     this.resourceUri = vscode.Uri.file(file);
-    this.contextValue = 'veriFlowFile';
+    this.contextValue = "veriFlowFile";
     this.command = {
-      command: 'vscode.open',
-      title: 'Open',
-      arguments: [vscode.Uri.file(file)]
+      command: "vscode.open",
+      title: "Open",
+      arguments: [vscode.Uri.file(file)],
     };
   }
 }
@@ -1112,53 +1349,84 @@ class ModuleItem extends vscode.TreeItem {
     super(name, state);
     this.file = file;
     this.description = path.basename(file);
-    this.iconPath = new vscode.ThemeIcon('symbol-module');
+    this.iconPath = new vscode.ThemeIcon("symbol-module");
     this.command = {
-      command: 'veriFlow.viewDependencyGraph',
-      title: 'View Dependency Graph',
-      arguments: [vscode.Uri.file(file)]
+      command: "veriFlow.viewDependencyGraph",
+      title: "View Dependency Graph",
+      arguments: [vscode.Uri.file(file)],
     };
   }
 }
 
 function registerSemanticTokens() {
-  const legend = new vscode.SemanticTokensLegend(['keyword', 'type', 'function', 'variable', 'number', 'string', 'comment'], []);
-  return vscode.languages.registerDocumentSemanticTokensProvider({ language: 'verilog' }, {
-    provideDocumentSemanticTokens(document) {
-      const builder = new vscode.SemanticTokensBuilder(legend);
-      const text = document.getText();
-      const tokens = [];
-      const addMatches = (regex, type) => {
-        for (const match of text.matchAll(regex)) {
-          const pos = document.positionAt(match.index);
-          tokens.push({
-            line: pos.line,
-            character: pos.character,
-            length: match[0].length,
-            type
-          });
-        }
-      };
-      addMatches(/\b(?:module|endmodule|always|assign|begin|end|case|endcase|if|else|for|generate|endgenerate|initial|parameter|localparam)\b/g, 0);
-      addMatches(/\b(?:input|output|inout|wire|reg|logic|integer|signed|unsigned)\b/g, 1);
-      addMatches(/\$[A-Za-z_][A-Za-z0-9_$]*\b/g, 2);
-      addMatches(/\b\d*'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ?]+\b|\b\d+(?:_+\d+)*\b/g, 4);
-      let accepted;
-      tokens
-        .sort((a, b) => a.line - b.line || a.character - b.character || b.length - a.length)
-        .forEach((token) => {
-          if (accepted && token.line === accepted.line && token.character < accepted.character + accepted.length) {
-            return;
+  const legend = new vscode.SemanticTokensLegend(
+    ["keyword", "type", "function", "variable", "number", "string", "comment"],
+    [],
+  );
+  return vscode.languages.registerDocumentSemanticTokensProvider(
+    { language: "verilog" },
+    {
+      provideDocumentSemanticTokens(document) {
+        const builder = new vscode.SemanticTokensBuilder(legend);
+        const text = document.getText();
+        const tokens = [];
+        const addMatches = (regex, type) => {
+          for (const match of text.matchAll(regex)) {
+            const pos = document.positionAt(match.index);
+            tokens.push({
+              line: pos.line,
+              character: pos.character,
+              length: match[0].length,
+              type,
+            });
           }
-          accepted = token;
-          builder.push(token.line, token.character, token.length, token.type, 0);
-        });
-      return builder.build();
-    }
-  }, legend);
+        };
+        addMatches(
+          /\b(?:module|endmodule|always|assign|begin|end|case|endcase|if|else|for|generate|endgenerate|initial|parameter|localparam)\b/g,
+          0,
+        );
+        addMatches(
+          /\b(?:input|output|inout|wire|reg|logic|integer|signed|unsigned)\b/g,
+          1,
+        );
+        addMatches(/\$[A-Za-z_][A-Za-z0-9_$]*\b/g, 2);
+        addMatches(
+          /\b\d*'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ?]+\b|\b\d+(?:_+\d+)*\b/g,
+          4,
+        );
+        let accepted;
+        tokens
+          .sort(
+            (a, b) =>
+              a.line - b.line ||
+              a.character - b.character ||
+              b.length - a.length,
+          )
+          .forEach((token) => {
+            if (
+              accepted &&
+              token.line === accepted.line &&
+              token.character < accepted.character + accepted.length
+            ) {
+              return;
+            }
+            accepted = token;
+            builder.push(
+              token.line,
+              token.character,
+              token.length,
+              token.type,
+              0,
+            );
+          });
+        return builder.build();
+      },
+    },
+    legend,
+  );
 }
 
 module.exports = {
   activate,
-  deactivate
+  deactivate,
 };
