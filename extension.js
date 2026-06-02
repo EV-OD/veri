@@ -291,8 +291,9 @@ async function runSimulation(uri) {
 
   const config = await readConfig();
   const graph = await resolveDependencyGraph(editorFile);
+  const workDir = workspaceRoot() || path.dirname(editorFile);
   const outDir = path.resolve(
-    workspaceRoot() || path.dirname(editorFile),
+    workDir,
     config.paths?.output_dir || "build",
   );
   await fs.promises.mkdir(outDir, { recursive: true });
@@ -301,7 +302,7 @@ async function runSimulation(uri) {
   const binary = path.join(outDir, `${basename}.vvp`);
   const includeArgs = (config.paths?.include_dirs || []).flatMap((dir) => [
     "-I",
-    path.resolve(workspaceRoot() || ".", dir),
+    path.resolve(workDir, dir),
   ]);
   const standard = config.standards?.verilog || "v2005";
   const compiler =
@@ -332,7 +333,7 @@ async function runSimulation(uri) {
     await runProcess(compiler, args, outDir);
     const vcdBefore = await newestVcd(outDir);
     setRunning({ label: "Simulating", processes: [] });
-    await runProcess("vvp", [binary], outDir);
+    await runProcess("vvp", [binary], workDir);
     const vcdAfter = await newestVcd(outDir);
     vscode.window.showInformationMessage("veri-Flow simulation finished.");
     if (vscode.workspace.getConfiguration("veriFlow").get("autoOpenWaveform")) {
