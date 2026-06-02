@@ -324,7 +324,14 @@ async function viewDependencyGraph(uri) {
     vscode.window.showWarningMessage('Open a Verilog file first.');
     return;
   }
+  debugLog(`[DependencyGraph] Entry: ${entryFile}`);
   const graph = await resolveDependencyGraph(entryFile);
+  debugLog(`[DependencyGraph] Nodes: ${graph.nodes.length}, Edges: ${graph.edges.length}, Files: ${graph.files.length}`);
+  debugLog(`[DependencyGraph] Modules: ${graph.nodes.map((n) => n.name).join(', ')}`);
+  if (graph.missing.length) {
+    debugLog(`[DependencyGraph] Missing modules: ${graph.missing.join(', ')}`);
+  }
+  debugLog(`[DependencyGraph] Resolved files:\n${graph.files.map((f) => `  ${f}`).join('\n')}`);
   const panel = vscode.window.createWebviewPanel(
     'veriFlowDependencyGraph',
     `Dependencies: ${path.basename(entryFile)}`,
@@ -340,22 +347,39 @@ async function viewSchematic(uri) {
     vscode.window.showWarningMessage('Open a Verilog file first.');
     return;
   }
+  debugLog(`[Schematic] View requested for: ${entryFile}`);
   const graph = await resolveDependencyGraph(entryFile);
-  let schematic = makeFallbackSchematic(graph);
-  if (vscode.workspace.getConfiguration('veriFlow').get('enableYosysSchematic')) {
+  debugLog(`[Schematic] Dependency graph resolved: ${graph.nodes.length} nodes, ${graph.files.length} files`);
+
+  let svgContent = '';
+  let svgPath = '';
+  let netlistPath = '';
+  let errorMsg = '';
+  const useNetlistSvg = vscode.workspace.getConfiguration('veriFlow').get('enableYosysSchematic');
+
+  if (useNetlistSvg) {
     try {
-      schematic = await yosysSchematic(entryFile, graph.files);
-    } catch (error) {
-      logLine(`Yosys schematic fallback: ${error.message}`);
+      const result = await yosysNetlistSvg(entryFile, graph.files);
+      svgContent = result.svg;
+      svgPath = result.svgPath;
+      netlistPath = result.netlistPath;
+      debugLog(`[Schematic] netlistsvg generated: ${svgPath}`);
+    } catch (err) {
+      errorMsg = err.message;
+      logLine(`netlistsvg failed: ${errorMsg}`);
+      debugLog(`[Schematic] netlistsvg error: ${errorMsg}`);
     }
+  } else {
+    debugLog(`[Schematic] netlistsvg disabled in settings`);
   }
+
   const panel = vscode.window.createWebviewPanel(
     'veriFlowSchematic',
     `Schematic: ${path.basename(entryFile)}`,
     vscode.ViewColumn.Beside,
     { enableScripts: true }
   );
-  panel.webview.html = renderSchematic(schematic, entryFile);
+  panel.webview.html = renderSchematicSvg(entryFile, svgContent, { svgPath, netlistPath, error: errorMsg });
 }
 
 function showOutputLog() {
@@ -394,78 +418,70 @@ function scheduleDebugPanelRefresh() {
   debugRefreshTimer = setTimeout(refreshDebugPanels, 250);
 }
 
-function makeFallbackSchematic(graph) {
-  const moduleNames = graph.nodes.map((node) => node.name);
-  return {
-    kind: 'fallback',
-    modules: moduleNames,
-    edges: graph.edges.map((edge) => ({ from: edge.from, to: edge.to, label: edge.missing ? 'missing' : '' })),
-    stats: { modules: moduleNames.length, cells: graph.edges.length, nets: 0 }
-  };
-}
-
-function yosysSchematic(entryFile, files) {
+function yosysNetlistSvg(entryFile, files) {
   return new Promise((resolve, reject) => {
     const workDir = workspaceRoot() || path.dirname(entryFile);
-    const script = [
+    const config = readConfigSync();
+    const outDir = path.resolve(workDir, config.paths?.output_dir || 'build');
+    const baseName = path.basename(entryFile).replace(/\.(sv|v)$/i, '');
+    const netlistPath = path.join(outDir, `${baseName}.yosys.json`);
+    const svgPath = path.join(outDir, `${baseName}.svg`);
+    const tmpJson = path.join(os.tmpdir(), `veri-flow-${Date.now()}.json`);
+
+    const yosysScript = [
       `read_verilog ${files.map((file) => yosysQuote(file)).join(' ')}`,
       `hierarchy -auto-top`,
       `proc`,
       `opt`,
-      `write_json ${yosysQuote(path.join(os.tmpdir(), `veri-flow-${Date.now()}.json`))}`
+      `write_json ${yosysQuote(tmpJson)}`
     ];
-    const jsonPathMatch = script[4].match(/write_json\s+"(.+)"/);
-    const jsonPath = jsonPathMatch ? jsonPathMatch[1] : path.join(os.tmpdir(), `veri-flow-${Date.now()}.json`);
-    const child = spawn('yosys', ['-q', '-p', script.join('; ')], { cwd: workDir, shell: false });
-    let stderr = '';
-    child.stderr.on('data', (data) => { stderr += data.toString(); });
-    child.on('error', reject);
-    child.on('close', async (code) => {
-      if (code !== 0) {
-        reject(new Error(stderr || `yosys exited with code ${code}`));
-        return;
-      }
-      try {
-        const data = JSON.parse(await fs.promises.readFile(jsonPath, 'utf8'));
-        fs.promises.unlink(jsonPath).catch(() => {});
-        resolve(convertYosysJson(data));
-      } catch (error) {
-        reject(error);
-      }
-    });
+    const yosysCmd = `yosys -q -p ${yosysQuote(yosysScript.join('; '))}`;
+    debugLog(`[Schematic] Yosys: ${yosysCmd}`);
+
+    spawn('yosys', ['-q', '-p', yosysScript.join('; ')], { cwd: workDir, shell: false })
+      .on('error', (err) => { reject(new Error(`yosys not found: ${err.message}`)); })
+      .on('close', async (code) => {
+        if (code !== 0) {
+          reject(new Error(`yosys exited with code ${code}`));
+          return;
+        }
+        try {
+          await fs.promises.mkdir(outDir, { recursive: true });
+          await fs.promises.copyFile(tmpJson, netlistPath);
+          debugLog(`[Schematic] JSON saved: ${netlistPath}`);
+
+          const netlistSvgCmd = `netlistsvg ${yosysQuote(tmpJson)} -o ${yosysQuote(svgPath)}`;
+          debugLog(`[Schematic] netlistsvg: ${netlistSvgCmd}`);
+
+          spawn('netlistsvg', [tmpJson, '-o', svgPath], { cwd: workDir, shell: false })
+            .on('error', (err) => { reject(new Error(`netlistsvg not found: ${err.message}`)); })
+            .on('close', async (code2) => {
+              fs.promises.unlink(tmpJson).catch(() => {});
+              if (code2 !== 0) {
+                reject(new Error(`netlistsvg exited with code ${code2}`));
+                return;
+              }
+              try {
+                const svg = await fs.promises.readFile(svgPath, 'utf8');
+                debugLog(`[Schematic] SVG generated: ${svgPath} (${svg.length} bytes)`);
+                resolve({ svg, svgPath, netlistPath });
+              } catch (e) {
+                reject(new Error(`cannot read SVG: ${e.message}`));
+              }
+            });
+        } catch (err) {
+          reject(err);
+        }
+      });
   });
 }
 
-function convertYosysJson(data) {
-  const modules = data.modules || {};
-  const moduleNames = Object.keys(modules);
-  const top = moduleNames.find((name) => modules[name].attributes?.top) || moduleNames[0] || 'top';
-  const mod = modules[top] || {};
-  const cells = Object.entries(mod.cells || {}).map(([name, cell]) => ({
-    name,
-    type: cell.type || 'cell',
-    ports: Object.keys(cell.connections || {})
-  }));
-  const edges = [];
-  cells.forEach((cell) => {
-    cell.ports.forEach((port) => edges.push({ from: top, to: cell.name, label: port }));
-  });
-  return {
-    kind: 'yosys',
-    top,
-    modules: [top, ...cells.map((cell) => `${cell.name}:${cell.type}`)],
-    cells,
-    edges,
-    stats: {
-      modules: moduleNames.length,
-      cells: cells.length,
-      nets: Object.keys(mod.netnames || {}).length
-    }
-  };
+function debugLog(message) {
+  logLine(`[DEBUG] ${message}`);
 }
 
 function renderDependencyGraph(graph, entryFile) {
-  const payload = escapeHtml(JSON.stringify(graph));
+  const payload = JSON.stringify(graph);
   return htmlShell('Dependency Graph', `
     <section class="topbar">
       <div>
@@ -478,7 +494,7 @@ function renderDependencyGraph(graph, entryFile) {
       </div>
     </section>
     <main class="split">
-      <div class="canvas" id="canvas"></div>
+      <div class="canvas" id="canvas"><div class="init-status">Loading graph...</div></div>
       <aside>
         <h2>Resolved Files</h2>
         <ol>${graph.files.map((file) => `<li>${escapeHtml(relativePath(file))}</li>`).join('')}</ol>
@@ -491,25 +507,39 @@ function renderDependencyGraph(graph, entryFile) {
   `);
 }
 
-function renderSchematic(schematic, entryFile) {
-  const payload = escapeHtml(JSON.stringify(schematic));
+function renderSchematicSvg(entryFile, svgContent, opts) {
+  const hasSvg = svgContent && svgContent.length > 0;
+  const svgPath = opts.svgPath || '';
+  const netlistPath = opts.netlistPath || '';
+  const error = opts.error || '';
+
+  const pathInfo = [];
+  if (svgPath) pathInfo.push(`<span class="netlist-path" title="${escapeHtml(svgPath)}">svg saved</span>`);
+  if (netlistPath) pathInfo.push(`<span class="netlist-path" title="${escapeHtml(netlistPath)}">netlist saved</span>`);
+
+  let body = '';
+  if (error && !hasSvg) {
+    body = `<div class="error-state">netlistsvg failed: ${escapeHtml(error)}<br>Make sure netlistsvg is installed: <code>npm install -g netlistsvg</code></div>`;
+  } else if (hasSvg) {
+    body = `<div class="canvas schematic" id="canvas">${svgContent}</div>`;
+  } else {
+    body = `<div class="canvas schematic" id="canvas"><div class="init-status">Loading schematic...</div></div>`;
+  }
+
   return htmlShell('Schematic Viewer', `
     <section class="topbar">
       <div>
         <h1>${escapeHtml(path.basename(entryFile))}</h1>
-        <p>${schematic.kind === 'yosys' ? 'Yosys netlist' : 'Structural dependency schematic'} &middot; ${schematic.stats.modules} modules &middot; ${schematic.stats.cells} cells &middot; ${schematic.stats.nets} nets</p>
+        <p>netlistsvg schematic ${pathInfo.length ? pathInfo.join(' ') : ''}</p>
       </div>
       <div class="actions">
         <button id="zoomIn" title="Zoom in">+</button>
         <button id="zoomOut" title="Zoom out">-</button>
-        <button id="fit" title="Fit schematic">Fit</button>
+        <button id="fit" title="Fit">Fit</button>
       </div>
     </section>
-    <main class="schematic-wrap">
-      <div class="canvas schematic" id="canvas"></div>
-    </main>
-    <script id="payload" type="application/json">${payload}</script>
-    <script>${webviewGraphScript(true)}</script>
+    <main class="schematic-wrap">${body}</main>
+    <script>${webviewSvgScript()}</script>
   `);
 }
 
@@ -625,6 +655,13 @@ function htmlShell(title, body) {
   .edge { stroke: #5d6c82; stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
   .edge.missing { stroke: var(--danger); stroke-dasharray: 5 4; }
   .edge-label { fill: var(--muted); font-size: 10px; }
+  .schematic-wrap { overflow: auto; display: flex; align-items: flex-start; justify-content: center; }
+  .schematic-wrap .canvas { background: transparent; background-image: none; overflow: visible; }
+  .schematic-wrap .canvas svg { display: block; }
+  .init-status { padding: 40px 20px; color: var(--muted); text-align: center; font-size: 14px; }
+  .error-state { padding: 40px 20px; color: var(--danger); text-align: center; font-size: 13px; line-height:1.7; }
+  .error-state code { background: var(--panel-2); padding: 2px 8px; border-radius: 4px; }
+  .netlist-path { color: var(--good); font-size: 11px; margin-left: 8px; cursor: help; }
   @media (max-width: 760px) {
     .split { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 220px; }
     aside { border-left: 0; border-top: 1px solid var(--line); }
@@ -661,89 +698,172 @@ function renderDebugLog() {
   `);
 }
 
+function webviewSvgScript() {
+  var c = [
+    'var _svgCanvas = document.getElementById("canvas");',
+    'if (_svgCanvas) {',
+    '  var svgEl = _svgCanvas.querySelector("svg");',
+    '  if (svgEl) { svgEl.style.maxWidth = "100%"; svgEl.style.maxHeight = "100%"; svgEl.style.display = "block"; svgEl.style.margin = "auto"; }',
+    '}',
+    'var _scale = 1, _offset = {x:0,y:0}, _drag = null;',
+    'function _update() {',
+    '  if (_svgCanvas) _svgCanvas.style.transform = "scale("+_scale+") translate("+_offset.x+"px,"+_offset.y+"px)";',
+    '  _svgCanvas.style.transformOrigin = "0 0";',
+    '}',
+    'document.getElementById("zoomIn")?.addEventListener("click",function(){_scale=Math.min(3,_scale+.15);_update();});',
+    'document.getElementById("zoomOut")?.addEventListener("click",function(){_scale=Math.max(.3,_scale-.15);_update();});',
+    'document.getElementById("fit")?.addEventListener("click",function(){_scale=1;_offset={x:0,y:0};_update();});',
+    'if (_svgCanvas) {',
+    '  _svgCanvas.addEventListener("pointerdown",function(e){_drag={x:e.clientX,y:e.clientY,ox:_offset.x,oy:_offset.y};_svgCanvas.setPointerCapture(e.pointerId);});',
+    '  _svgCanvas.addEventListener("pointermove",function(e){if(!_drag)return;_offset.x=_drag.ox+e.clientX-_drag.x;_offset.y=_drag.oy+e.clientY-_drag.y;_update();});',
+    '  _svgCanvas.addEventListener("pointerup",function(){_drag=null;});',
+    '  _svgCanvas.addEventListener("wheel",function(e){e.preventDefault();_scale=Math.max(.3,Math.min(3,_scale+(e.deltaY<0?.08:-.08)));_update();},{passive:false});',
+    '}'
+  ];
+  return c.join('\n');
+}
+
 function webviewGraphScript(isSchematic = false) {
   return `
-const data = JSON.parse(document.getElementById('payload').textContent);
-const canvas = document.getElementById('canvas');
-let scale = 1;
-let offset = { x: 0, y: 0 };
-let showMissing = true;
-let drag = null;
-let stage = null;
+try {
+var _veriLoaded = true;
+document.getElementById('canvas').innerHTML = '<div class="init-status">Script loaded, rendering...</div>';
+} catch(e){}
+var _veriData = JSON.parse(document.getElementById('payload').textContent);
+var _veriCanvas = document.getElementById('canvas');
+var scale = 1;
+var offset = { x: 0, y: 0 };
+var showMissing = true;
+var drag = null;
+var stage = null;
 
 function layout(data) {
-  const rawNames = data.modules || data.nodes.map(n => n.name);
-  const names = [...new Set(rawNames.map(n => typeof n === 'string' ? n : n.name))];
-  const edges = data.edges || [];
-  const top = data.top || (data.nodes && data.nodes[0] && data.nodes[0].name) || names[0] || 'top';
-  const levels = new Map([[top, 0]]);
-  for (let i = 0; i < names.length + 4; i++) {
-    for (const edge of edges) {
-      if (levels.has(edge.from) && !levels.has(edge.to)) levels.set(edge.to, levels.get(edge.from) + 1);
-    }
-  }
-  names.forEach(name => { if (!levels.has(name)) levels.set(name, 0); });
-  const buckets = new Map();
-  names.forEach(name => {
-    const level = levels.get(name);
-    if (!buckets.has(level)) buckets.set(level, []);
-    buckets.get(level).push(name);
+  const rawNames = data.modules || data.nodes.map(function(n) { return n.name; });
+  var names = [];
+  var seen = {};
+  rawNames.forEach(function(n) {
+    var key = typeof n === 'string' ? n : n.name;
+    if (!seen[key]) { seen[key] = true; names.push(key); }
   });
-  const nodes = names.map(name => {
-    const level = levels.get(name);
-    const bucket = buckets.get(level);
-    const index = bucket.indexOf(name);
-    const label = name.length > 30 ? name.slice(0, 27) + '...' : name;
+  var edges = data.edges || [];
+  var top = data.top || (data.nodes && data.nodes[0] && data.nodes[0].name) || names[0] || 'top';
+  var levels = {};
+  levels[top] = 0;
+  for (var i = 0; i < names.length + 4; i++) {
+    edges.forEach(function(edge) {
+      if (levels[edge.from] != null && levels[edge.to] == null) levels[edge.to] = levels[edge.from] + 1;
+    });
+  }
+  names.forEach(function(name) { if (levels[name] == null) levels[name] = 0; });
+  var buckets = {};
+  names.forEach(function(name) {
+    var level = levels[name];
+    if (!buckets[level]) buckets[level] = [];
+    buckets[level].push(name);
+  });
+  var nodes = names.map(function(name, idx) {
+    var level = levels[name];
+    var bucket = buckets[level];
+    var index = bucket.indexOf(name);
+    var maxLen = ${isSchematic ? 22 : 30};
+    var label = name.length > maxLen ? name.slice(0, ${isSchematic ? 19 : 27}) + '...' : name;
     return {
-      name,
-      label,
+      name: name,
+      label: label,
       x: 90 + level * 260,
       y: 70 + index * 104 + (level % 2) * 28,
       w: ${isSchematic ? 184 : 196},
       h: ${isSchematic ? 62 : 56},
       top: name === top,
-      missing: edges.some(e => e.to === name && e.missing)
+      missing: edges.some(function(e) { return e.to === name && e.missing; })
     };
   });
-  return { nodes, edges };
+  return { nodes: nodes, edges: edges };
+}
+
+function createSvgElement(tag, attrs, parent) {
+  var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  if (attrs) {
+    var keys = Object.keys(attrs);
+    for (var k = 0; k < keys.length; k++) {
+      var v = attrs[keys[k]];
+      if (v != null) el.setAttribute(keys[k], String(v));
+    }
+  }
+  if (parent) parent.appendChild(el);
+  return el;
 }
 
 function draw() {
-  const graph = layout(data);
-  const visibleEdges = graph.edges.filter(e => showMissing || !e.missing);
-  canvas.innerHTML = '<svg viewBox="0 0 1400 900" aria-label="Graph"><defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#5d6c82"/></marker></defs><g id="stage"></g></svg>';
-  stage = canvas.querySelector('#stage');
-  updateTransform();
-  const byName = new Map(graph.nodes.map(n => [n.name, n]));
-  visibleEdges.forEach(edge => {
-    const from = byName.get(edge.from);
-    const to = byName.get(edge.to);
-    if (!from || !to) return;
-    const x1 = from.x + from.w;
-    const y1 = from.y + from.h / 2;
-    const x2 = to.x;
-    const y2 = to.y + to.h / 2;
-    const mid = Math.max(x1 + 36, (x1 + x2) / 2);
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('class', 'edge' + (edge.missing ? ' missing' : ''));
-    path.setAttribute('d', 'M' + x1 + ',' + y1 + ' C' + mid + ',' + y1 + ' ' + mid + ',' + y2 + ' ' + x2 + ',' + y2);
-    stage.appendChild(path);
-    if (edge.label) {
-      const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      label.setAttribute('class', 'edge-label');
-      label.setAttribute('x', (x1 + x2) / 2);
-      label.setAttribute('y', (y1 + y2) / 2 - 6);
-      label.textContent = edge.label;
-      stage.appendChild(label);
-    }
-  });
-  graph.nodes.forEach(node => {
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('class', 'node' + (node.top ? ' top' : '') + (node.missing ? ' missing' : ''));
-    g.setAttribute('transform', 'translate(' + node.x + ' ' + node.y + ')');
-    g.innerHTML = '<rect width="' + node.w + '" height="' + node.h + '"></rect><text x="14" y="26">' + escapeSvg(node.label) + '</text><text x="14" y="44" fill="#9aa7b8">' + (node.top ? 'top module' : (${isSchematic ? "'cell / module'" : "'module'"})) + '</text>';
-    stage.appendChild(g);
-  });
+  try {
+    var graph = layout(_veriData);
+    var visibleEdges = graph.edges.filter(function(e) { return showMissing || !e.missing; });
+    var S = 'http://www.w3.org/2000/svg';
+    _veriCanvas.innerHTML = '';
+    var svg = document.createElementNS(S, 'svg');
+    svg.setAttribute('viewBox', '0 0 1400 900');
+    svg.setAttribute('aria-label', 'Graph');
+    svg.style.width = '100%';
+    svg.style.height = '100%';
+    svg.style.display = 'block';
+    var defs = document.createElementNS(S, 'defs');
+    var marker = document.createElementNS(S, 'marker');
+    marker.setAttribute('id', 'arrow');
+    marker.setAttribute('markerWidth', '10');
+    marker.setAttribute('markerHeight', '10');
+    marker.setAttribute('refX', '8');
+    marker.setAttribute('refY', '3');
+    marker.setAttribute('orient', 'auto');
+    var arrowPath = document.createElementNS(S, 'path');
+    arrowPath.setAttribute('d', 'M0,0 L0,6 L9,3 z');
+    arrowPath.setAttribute('fill', '#5d6c82');
+    marker.appendChild(arrowPath);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+    var stageEl = document.createElementNS(S, 'g');
+    stageEl.setAttribute('id', 'stage');
+    svg.appendChild(stageEl);
+    _veriCanvas.appendChild(svg);
+    stage = stageEl;
+    updateTransform();
+    var byName = {};
+    graph.nodes.forEach(function(n) { byName[n.name] = n; });
+    visibleEdges.forEach(function(edge) {
+      var from = byName[edge.from];
+      var to = byName[edge.to];
+      if (!from || !to) return;
+      var x1 = from.x + from.w;
+      var y1 = from.y + from.h / 2;
+      var x2 = to.x;
+      var y2 = to.y + to.h / 2;
+      var mid = Math.max(x1 + 36, (x1 + x2) / 2);
+      createSvgElement('path', {
+        'class': 'edge' + (edge.missing ? ' missing' : ''),
+        'd': 'M' + x1 + ',' + y1 + ' C' + mid + ',' + y1 + ' ' + mid + ',' + y2 + ' ' + x2 + ',' + y2
+      }, stage);
+      if (edge.label) {
+        createSvgElement('text', {
+          'class': 'edge-label',
+          'x': (x1 + x2) / 2,
+          'y': (y1 + y2) / 2 - 6
+        }, stage).textContent = edge.label;
+      }
+    });
+    graph.nodes.forEach(function(node) {
+      var g = createSvgElement('g', {
+        'class': 'node' + (node.top ? ' top' : '') + (node.missing ? ' missing' : ''),
+        'transform': 'translate(' + node.x + ' ' + node.y + ')'
+      }, stage);
+      createSvgElement('rect', { 'width': node.w, 'height': node.h, 'rx': 8 }, g);
+      var t1 = createSvgElement('text', { 'x': 14, 'y': 26 }, g);
+      t1.textContent = node.label;
+      var sub = node.top ? 'top module' : '${isSchematic ? "cell" : "module"}';
+      var t2 = createSvgElement('text', { 'x': 14, 'y': 44, 'fill': '#9aa7b8' }, g);
+      t2.textContent = sub;
+    });
+  } catch (err) {
+    _veriCanvas.innerHTML = '<div style="padding:20px;color:#ff7a8a;font-family:monospace">Render error: ' + escapeSvg(String(err.message || err)) + '</div>';
+  }
 }
 function updateTransform() {
   if (stage) {
@@ -751,30 +871,42 @@ function updateTransform() {
   }
 }
 function escapeSvg(value) {
-  return String(value).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  return String(value).replace(/[&<>"]/g, function(ch) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]); });
 }
 function fit() {
   scale = 1;
   offset = { x: 0, y: 0 };
   updateTransform();
 }
-document.getElementById('fit')?.addEventListener('click', fit);
-document.getElementById('toggle')?.addEventListener('click', () => { showMissing = !showMissing; draw(); });
-document.getElementById('zoomIn')?.addEventListener('click', () => { scale = Math.min(2.4, scale + .15); updateTransform(); });
-document.getElementById('zoomOut')?.addEventListener('click', () => { scale = Math.max(.35, scale - .15); updateTransform(); });
-canvas.addEventListener('pointerdown', event => { drag = { x: event.clientX, y: event.clientY, ox: offset.x, oy: offset.y }; canvas.setPointerCapture(event.pointerId); });
-canvas.addEventListener('pointermove', event => {
+function toggleMissing() { showMissing = !showMissing; draw(); }
+function zoomIn() { scale = Math.min(2.4, scale + .15); updateTransform(); }
+function zoomOut() { scale = Math.max(.35, scale - .15); updateTransform(); }
+function onPointerDown(e) { drag = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y }; _veriCanvas.setPointerCapture(e.pointerId); }
+function onPointerMove(e) {
   if (!drag) return;
-  offset.x = drag.ox + event.clientX - drag.x;
-  offset.y = drag.oy + event.clientY - drag.y;
+  offset.x = drag.ox + e.clientX - drag.x;
+  offset.y = drag.oy + e.clientY - drag.y;
   updateTransform();
-});
-canvas.addEventListener('pointerup', () => { drag = null; });
-canvas.addEventListener('wheel', event => {
-  event.preventDefault();
-  scale = Math.max(.35, Math.min(2.4, scale + (event.deltaY < 0 ? .08 : -.08)));
+}
+function onPointerUp() { drag = null; }
+function onWheel(e) {
+  e.preventDefault();
+  scale = Math.max(.35, Math.min(2.4, scale + (e.deltaY < 0 ? .08 : -.08)));
   updateTransform();
-}, { passive: false });
+}
+var fitBtn = document.getElementById('fit');
+if (fitBtn) fitBtn.addEventListener('click', fit);
+var toggleBtn = document.getElementById('toggle');
+if (toggleBtn) toggleBtn.addEventListener('click', toggleMissing);
+var zoomInBtn = document.getElementById('zoomIn');
+if (zoomInBtn) zoomInBtn.addEventListener('click', zoomIn);
+var zoomOutBtn = document.getElementById('zoomOut');
+if (zoomOutBtn) zoomOutBtn.addEventListener('click', zoomOut);
+_veriCanvas.addEventListener('pointerdown', onPointerDown);
+_veriCanvas.addEventListener('pointermove', onPointerMove);
+_veriCanvas.addEventListener('pointerup', onPointerUp);
+_veriCanvas.addEventListener('wheel', onWheel, { passive: false });
+document.getElementById('canvas').innerHTML = '<div class="init-status">Rendering...</div>';
 draw();`;
 }
 
@@ -786,6 +918,19 @@ async function readConfig() {
   const file = path.join(root, 'hdlflow.json');
   try {
     return JSON.parse(await fs.promises.readFile(file, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function readConfigSync() {
+  const root = workspaceRoot();
+  if (!root) {
+    return {};
+  }
+  const file = path.join(root, 'hdlflow.json');
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     return {};
   }

@@ -6,6 +6,10 @@
     "project_name": {
       "type": "string"
     },
+    "toplevel": {
+      "type": "string",
+      "description": "Top-level module name for schematic and hierarchy"
+    },
     "version": {
       "type": "string"
     },
